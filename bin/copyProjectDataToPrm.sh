@@ -166,8 +166,7 @@ function rsyncProjectRun() {
 function sanityCheck() {
 	local _project="${1}"
 	local _run="${2}"
-	local _sampleType="${3}"
-	local _controlFileBase="${4}"	
+	local _controlFileBase="${3}"	
 	local _controlFileBaseForFunction="${_controlFileBase}.${FUNCNAME[0]}"
 	
 	#
@@ -226,37 +225,6 @@ function sanityCheck() {
 		rm -f "${_run}.md5.log"
 		if hashit -vv -a "${_run}.md5" > "${_run}.md5.log" 2>&1
 		then
-			if [[ "${_sampleType}" == 'GAP' ]]
-			then
-				log4Bash 'DEBUG' "${LINENO}" "${FUNCNAME:-main}" '0' "_sampleType is GAP. Making symlinks for DiagnosticOutput folder."
-				# shellcheck disable=SC1003 # No, we are not escaping a '
-				windowsPathDelimeter='\\'
-				linuxPathDelimeter='/'
-				#
-				# Create symlinks for PennCNV files per sample (new style).
-				#
-				log4Bash 'DEBUG' "${LINENO}" "${FUNCNAME:-main}" '0' "Checking if ${PRM_ROOT_DIR}/projects/${_project}/${_run}/results/PennCNV_reports/ folder exists ..."
-				if [[ -d "${PRM_ROOT_DIR}/projects/${_project}/${_run}/results/PennCNV_reports/" ]]
-				then
-					mapfile -t pennCNVFiles < <(find "${PRM_ROOT_DIR}/projects/${_project}/${_run}/results/PennCNV_reports/" -name "*.txt")
-					log4Bash 'DEBUG' "${LINENO}" "${FUNCNAME:-main}" '0' "Number of PennCNV files: ${#pennCNVFiles[@]}."
-					#shellcheck disable=SC2153
-					mkdir -p "/groups/${GROUP}/${DAT_LFS}/DiagnosticOutput/${_project}/"
-					for pennCNV in "${pennCNVFiles[@]}"
-					do
-						name=$(basename "${pennCNV}")
-						printf '%s%s\r\n' "${SMB_SHARE_NAMES["${GROUP}"]}" "${pennCNV//${linuxPathDelimeter}/${windowsPathDelimeter}}" \
-							> "/groups/${GROUP}/${DAT_LFS}/DiagnosticOutput/${_project}/${name}"
-					done
-				fi
-				#
-				# Create symlink for call rate file last as this is the trigger for Darwin to start processing the data.
-				# If any data is (still) missing after creating this symlink, processing will fail.
-				#
-				callrate=$(ls "${PRM_ROOT_DIR}/projects/${_project}/${_run}/results/Callrates_${_project}.txt")
-				printf '%s%s\r\n' "${SMB_SHARE_NAMES["${GROUP}"]}" "${callrate//${linuxPathDelimeter}/${windowsPathDelimeter}}" \
-					> "/groups/${GROUP}/${DAT_LFS}/DiagnosticOutput/Callrates_${_project}.txt"
-			fi
 			echo "The results can be found in: ${PRM_ROOT_DIR}." \
 				>> "${_controlFileBaseForFunction}.started"
 			echo "OK! $(date '+%Y-%m-%d-T%H%M'): checksum verification succeeded. See ${PRM_ROOT_DIR}/projects/${_project}/${_run}.md5.log for details." \
@@ -273,51 +241,6 @@ function sanityCheck() {
 		fi
 		cd -
 	fi
-}
-
-function getSampleType(){
-	local  _sampleSheet="${1}"
-	declare -a sampleSheetColumnNames=()
-	declare -A sampleSheetColumnOffsets=()
-	declare    sampleType='DNA' # Default when not specified in sample sheet.
-	declare    sampleTypeFieldIndex
-	IFS="${SAMPLESHEET_SEP}"  read -r -a sampleSheetColumnNames <<<"$(head -1 "${_sampleSheet}")"
-	for (( offset = 0 ; offset < ${#sampleSheetColumnNames[@]} ; offset++ ))
-	do
-		#
-		# Backwards compatibility for "Sample Type" including - the horror - a space and optionally quotes :o.
-		#
-		regex='Sample Type'
-		if [[ "${sampleSheetColumnNames[${offset}]}" =~ ${regex} ]]
-		then
-			columnName='sampleType'
-		else
-			columnName="${sampleSheetColumnNames[${offset}]}"
-		fi
-		sampleSheetColumnOffsets["${columnName}"]="${offset}"
-	#	log4Bash 'DEBUG' "${LINENO}" "${FUNCNAME:-main}" '0' "${columnName} and sampleSheetColumnOffsets["${columnName}"] offset ${offset} "
-	done
-	
-	if [[ -n "${sampleSheetColumnOffsets['sampleType']+isset}" ]]; then
-		#
-		# Get sampleType from sample sheet and check if all samples are of the same type.
-		#
-		sampleTypeFieldIndex=$((${sampleSheetColumnOffsets['sampleType']} + 1))
-		sampleTypesCount=$(tail -n +2 "${_sampleSheet}" | cut -d "${SAMPLESHEET_SEP}" -f "${sampleTypeFieldIndex}" | sort | uniq | wc -l)
-		if [[ "${sampleTypesCount}" -eq '1' ]]
-		then
-			sampleType=$(tail -n 1 "${_sampleSheet}" | cut -d "${SAMPLESHEET_SEP}" -f "${sampleTypeFieldIndex}")
-	#		log4Bash 'DEBUG' "${LINENO}" "${FUNCNAME:-main}" '0' "Found sampleType: ${sampleType}."
-			echo "${sampleType}"
-		else
-			log4Bash 'ERROR' "${LINENO}" "${FUNCNAME:-main}" '0' "${_sampleSheet} contains multiple different sampleType values."
-			log4Bash 'ERROR' "${LINENO}" "${FUNCNAME:-main}" '0' "Skipping ${project} due to error in sample sheet."
-			return
-		fi
-	else
-	#	log4Bash 'DEBUG' "${LINENO}" "${FUNCNAME:-main}" '0' "sampleType column missing in sample sheet; will use default value: ${sampleType}."
-		echo "${sampleType}"
-fi
 }
 
 #
@@ -544,8 +467,6 @@ else
 
 				log4Bash 'TRACE' "${LINENO}" "${FUNCNAME:-main}" '0' "archiving samplesheet in ${PRM_ROOT_DIR}/Samplesheets/archive/"
 				rsync -av "${DATA_MANAGER}@${HOSTNAME_TMP}:${TMP_ROOT_DIAGNOSTICS_DIR}/projects/${pipeline}/${project}/${run}/results/${project}.${SAMPLESHEET_EXT}" "${PRM_ROOT_DIR}/Samplesheets/archive/"
-				sampleType="$(set -e; getSampleType "${PRM_ROOT_DIR}/Samplesheets/archive/${project}.${SAMPLESHEET_EXT}")"
-				log4Bash 'DEBUG' "${LINENO}" "${FUNCNAME:-main}" '0' "sampleType =${sampleType}"
 				log4Bash 'DEBUG' "${LINENO}" "${FUNCNAME:-main}" '0' "Processing run ${project}/${run} ..."
 				rsyncProjectRun "${project}" "${run}" "${controlFileBase}"
 
@@ -572,7 +493,7 @@ else
 					log4Bash 'TRACE' "${LINENO}" "${FUNCNAME[0]:-main}" '0' "${controlFileBase}.rsyncProjectRun.finished absent -> rsyncProjectRun failed."
 					continue
 				fi
-				sanityCheck "${project}" "${run}" "${sampleType}" "${controlFileBase}"
+				sanityCheck "${project}" "${run}" "${controlFileBase}"
 
 				if [[ -e "${controlFileBase}.sanityCheck.finished" ]]
 				then
